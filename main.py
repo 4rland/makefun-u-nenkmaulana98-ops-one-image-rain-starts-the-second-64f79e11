@@ -87,6 +87,8 @@ def drop(x, y, s=1.0):
 for (x, y, s) in [(190, 360, 1.1), (300, 330, 0.9), (420, 375, 1.25), (520, 320, 1.0),
                   (640, 365, 1.2), (740, 325, 0.9), (845, 360, 1.15), (250, 300, 0.75),
                   (580, 295, 0.8), (900, 315, 0.8)]:
+    # motion streak above each drop so the fall reads at thumbnail size
+    d.line([(x - 14, y - 95 * s), (x, y - 58 * s)], fill=(70, 160, 255, 220), width=9)
     drop(x, y, s)
 # splashes ON the fresh laundry (wet spots)
 for (x, y) in [(195, 500), (420, 520), (640, 500), (835, 515), (470, 610), (170, 590)]:
