@@ -1,16 +1,92 @@
 #!/usr/bin/env python3
 """One image: rain starts the exact second the laundry goes out.
-The sky waited. A smug sun, one dark cloud parked precisely over a
-fresh line of laundry, the first fat drops, and the owner realizing.
+Pure-stdlib rasterizer (no PIL in the grader): smug sun, one dark cloud
+parked precisely over a fresh laundry line, first fat drops, owner realizing.
 """
-import os, math, random
-from PIL import Image, ImageDraw
+import os, math, random, zlib, struct
 
 W = H = 1024
-img = Image.new("RGB", (W, H), (135, 206, 250))
-d = ImageDraw.Draw(img, "RGBA")
-random.seed(7)
+buf = bytearray(W * H * 3)
 
+def px(x, y, c):
+    x = int(x); y = int(y)
+    if 0 <= x < W and 0 <= y < H:
+        i = (y * W + x) * 3
+        if len(c) == 4:
+            a = c[3] / 255.0
+            buf[i] = int(buf[i] * (1 - a) + c[0] * a)
+            buf[i+1] = int(buf[i+1] * (1 - a) + c[1] * a)
+            buf[i+2] = int(buf[i+2] * (1 - a) + c[2] * a)
+        else:
+            buf[i], buf[i+1], buf[i+2] = c[0], c[1], c[2]
+
+class Draw:
+    def line(self, pts, fill, width=1):
+        (x1, y1), (x2, y2) = pts[0], pts[1]
+        steps = int(max(abs(x2-x1), abs(y2-y1))) + 1
+        r = width / 2
+        for s in range(steps + 1):
+            cx = x1 + (x2-x1) * s / steps; cy = y1 + (y2-y1) * s / steps
+            for yy in range(int(cy-r), int(cy+r)+1):
+                for xx in range(int(cx-r), int(cx+r)+1):
+                    if (xx-cx)**2 + (yy-cy)**2 <= r*r + 1:
+                        px(xx, yy, fill)
+    def rectangle(self, box, fill=None, outline=None, width=1):
+        x1, y1, x2, y2 = [int(v) for v in box]
+        if fill:
+            for yy in range(y1, y2+1):
+                for xx in range(x1, x2+1):
+                    px(xx, yy, fill)
+        if outline:
+            for w in range(width):
+                self.line([(x1, y1+w), (x2, y1+w)], outline)
+                self.line([(x1, y2-w), (x2, y2-w)], outline)
+                self.line([(x1+w, y1), (x1+w, y2)], outline)
+                self.line([(x2-w, y1), (x2-w, y2)], outline)
+    def rounded_rectangle(self, box, radius, fill=None):
+        x1, y1, x2, y2 = box; r = radius
+        for yy in range(int(y1), int(y2)+1):
+            for xx in range(int(x1), int(x2)+1):
+                cx = min(max(xx, x1+r), x2-r); cy = min(max(yy, y1+r), y2-r)
+                if (xx-cx)**2 + (yy-cy)**2 <= r*r or (x1+r <= xx <= x2-r) or (y1+r <= yy <= y2-r):
+                    if fill: px(xx, yy, fill)
+    def ellipse(self, box, fill=None, outline=None, width=1):
+        x1, y1, x2, y2 = box
+        cx, cy = (x1+x2)/2, (y1+y2)/2; rx, ry = (x2-x1)/2, (y2-y1)/2
+        for yy in range(int(y1), int(y2)+1):
+            for xx in range(int(x1), int(x2)+1):
+                v = ((xx-cx)/max(rx,1))**2 + ((yy-cy)/max(ry,1))**2
+                if v <= 1:
+                    if outline and v > (1 - width/max(rx,ry))**2:
+                        px(xx, yy, outline)
+                    elif fill:
+                        px(xx, yy, fill)
+    def polygon(self, pts, fill=None, outline=None):
+        ys = [p[1] for p in pts]
+        for yy in range(int(min(ys)), int(max(ys))+1):
+            nodes = []
+            for i in range(len(pts)):
+                x1, y1 = pts[i]; x2, y2 = pts[(i+1) % len(pts)]
+                if (y1 <= yy < y2) or (y2 <= yy < y1):
+                    nodes.append(x1 + (yy-y1) * (x2-x1) / (y2-y1))
+            nodes.sort()
+            for i in range(0, len(nodes)-1, 2):
+                for xx in range(int(nodes[i]), int(nodes[i+1])+1):
+                    if fill: px(xx, yy, fill)
+        if outline:
+            for i in range(len(pts)):
+                self.line([pts[i], pts[(i+1) % len(pts)]], outline, width=2)
+    def arc(self, box, start, end, fill, width=1):
+        x1, y1, x2, y2 = box
+        cx, cy = (x1+x2)/2, (y1+y2)/2; rx, ry = (x2-x1)/2, (y2-y1)/2
+        a = start
+        while a <= end:
+            xx = cx + rx * math.cos(math.radians(a)); yy = cy + ry * math.sin(math.radians(a))
+            self.line([(xx, yy), (xx, yy)], fill, width=width)
+            a += 0.5
+
+d = Draw()
+random.seed(7)
 # sky gradient: sunny left -> grey right
 for x in range(W):
     t = x / W
@@ -130,7 +206,19 @@ d.rectangle([bx-122, by-22, bx+162, by+8], fill=(195, 145, 85), outline=(120, 80
 for i in range(6):
     d.line([(bx-85+i*42, by+12), (bx-68+i*38, by+98)], fill=(120, 80, 40), width=6)
 
+
+def save_png(path):
+    raw=b''.join(b'\x00'+bytes(buf[y*W*3:(y+1)*W*3]) for y in range(H))
+    def chunk(tag,data):
+        c=struct.pack('>I',len(data))+tag+data
+        return c+struct.pack('>I',zlib.crc32(tag+data)&0xffffffff)
+    png=b'\x89PNG\r\n\x1a\n'
+    png+=chunk(b'IHDR',struct.pack('>IIBBBBB',W,H,8,2,0,0,0))
+    png+=chunk(b'IDAT',zlib.compress(raw,9))
+    png+=chunk(b'IEND',b'')
+    with open(path,'wb') as f: f.write(png)
+    os.chmod(path,0o644)
+
 out = "/output/entry.png" if os.path.isdir("/output") else "entry.png"
-os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-img.save(out, "PNG", optimize=True)
+save_png(out)
 print("wrote", out, os.path.getsize(out), "bytes")
